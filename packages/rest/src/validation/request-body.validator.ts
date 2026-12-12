@@ -14,6 +14,7 @@ import util from 'node:util';
 import debugFactory from 'debug';
 import Ajv, {AsyncSchema, AsyncValidateFunction, ErrorObject} from 'ajv';
 import {AnyValidateFunction} from 'ajv/dist/types';
+import {cloneDeep} from 'lodash';
 import {HttpErrors, RequestBody, RestHttpErrors} from '..';
 import {
   SchemaValidatorCache,
@@ -89,6 +90,7 @@ function convertToJsonSchema(openapiSchema: SchemaObject) {
   });
 
   delete jsonSchema['$schema'];
+  stripContainerDefaults(jsonSchema);
   /* istanbul ignore if */
   if (debug.enabled) {
     debug(
@@ -97,6 +99,65 @@ function convertToJsonSchema(openapiSchema: SchemaObject) {
     );
   }
   return jsonSchema;
+}
+
+/**
+ * Remove object and array defaults from the schema before compiling it.
+ *
+ * AJV with `useDefaults` would otherwise materialize missing optional object
+ * layers as empty objects (`{}`). Those synthetic values change the shape of
+ * the request body and are indistinguishable from an object explicitly sent
+ * by the client. Scalar defaults are left untouched.
+ */
+function stripContainerDefaults(schema: unknown) {
+  if (Array.isArray(schema)) {
+    for (const item of schema) stripContainerDefaults(item);
+    return;
+  }
+  if (!schema || typeof schema !== 'object') return;
+
+  const value = schema as Record<string, unknown>;
+  const type = value.type;
+  const isContainer =
+    type === 'object' ||
+    type === 'array' ||
+    (Array.isArray(type) &&
+      (type.includes('object') || type.includes('array'))) ||
+    'properties' in value ||
+    'items' in value ||
+    '$ref' in value ||
+    'allOf' in value ||
+    'anyOf' in value ||
+    'oneOf' in value;
+
+  if (isContainer && 'default' in value) {
+    delete value.default;
+  }
+
+  for (const key of [
+    'properties',
+    'patternProperties',
+    'definitions',
+    '$defs',
+  ]) {
+    const children = value[key];
+    if (children && typeof children === 'object' && !Array.isArray(children)) {
+      for (const child of Object.values(children)) {
+        stripContainerDefaults(child);
+      }
+    }
+  }
+
+  for (const key of ['items', 'additionalProperties', 'not']) {
+    stripContainerDefaults(value[key]);
+  }
+
+  for (const key of ['allOf', 'anyOf', 'oneOf']) {
+    const children = value[key];
+    if (Array.isArray(children)) {
+      for (const child of children) stripContainerDefaults(child);
+    }
+  }
 }
 
 /**
@@ -165,6 +226,21 @@ export async function validateValueAgainstSchema(
     );
     return await validationResult;
   } catch (error) {
+    if (!Array.isArray(error.errors)) {
+      // Keep schema/compiler errors (thrown before validation starts) as-is,
+      // but never turn a client-provided value into an internal server error.
+      if (options.source === 'body') {
+        throw RestHttpErrors.invalidRequestBody([
+          {
+            path: '',
+            code: 'invalid',
+            message: error.message ?? 'must be valid',
+            info: {},
+          },
+        ]);
+      }
+      throw error;
+    }
     validationErrors = error.errors;
   }
 
@@ -226,7 +302,10 @@ function createValidator(
   const schemas: SchemasObject = {};
   for (const name in globalSchemas) {
     // See https://github.com/loopbackio/loopback-next/issues/4939
-    schemas[name] = {...globalSchemas[name], $async: true};
+    const globalSchema = cloneDeep(globalSchemas[name]);
+    globalSchema.$async = true;
+    stripContainerDefaults(globalSchema);
+    schemas[name] = globalSchema;
   }
   const schemaWithRef: AsyncSchema = {components: {schemas}, ...jsonSchema};
 

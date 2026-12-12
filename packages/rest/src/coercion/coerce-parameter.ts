@@ -41,7 +41,7 @@ const debug = debugModule('loopback:rest:coercion');
  * @param options - The ajv validation options
  */
 export async function coerceParameter(
-  data: string | undefined | object,
+  data: unknown,
   spec: ParameterObject,
   options?: ValueValidationOptions,
 ) {
@@ -96,23 +96,23 @@ export async function coerceParameter(
       result = coerceString(data, spec);
       break;
     case 'array':
-      result = coerceArray(data, spec);
+      result = await coerceArray(data, spec, options);
       break;
   }
 
   if (result != null) {
     // For date/date-time/byte, we need to pass the raw string value to AJV
     if (OAIType === 'date' || OAIType === 'date-time' || OAIType === 'byte') {
-      await validateParam(spec, data, options);
+      await validateParam(spec, data, options, schema);
       return result;
     }
 
-    result = await validateParam(spec, result, options);
+    result = await validateParam(spec, result, options, schema);
   }
   return result;
 }
 
-function coerceString(data: string | object, spec: ParameterObject) {
+function coerceString(data: unknown, spec: ParameterObject) {
   if (typeof data !== 'string')
     throw RestHttpErrors.invalidData(data, spec.name);
 
@@ -120,18 +120,18 @@ function coerceString(data: string | object, spec: ParameterObject) {
   return data;
 }
 
-function coerceBuffer(data: string | object, spec: ParameterObject) {
-  if (typeof data === 'object')
+function coerceBuffer(data: unknown, spec: ParameterObject) {
+  if (typeof data !== 'string')
     throw RestHttpErrors.invalidData(data, spec.name);
   return Buffer.from(data, 'base64');
 }
 
 function coerceDatetime(
-  data: string | object,
+  data: unknown,
   spec: ParameterObject,
   options?: DateCoercionOptions,
 ) {
-  if (typeof data === 'object' || isEmpty(data))
+  if (typeof data !== 'string' || isEmpty(data))
     throw RestHttpErrors.invalidData(data, spec.name);
 
   if (options?.dateOnly) {
@@ -147,27 +147,39 @@ function coerceDatetime(
   return coercedDate;
 }
 
-function coerceNumber(data: string | object, spec: ParameterObject) {
-  if (typeof data === 'object' || isEmpty(data))
+function coerceNumber(data: unknown, spec: ParameterObject) {
+  if (typeof data === 'number') {
+    if (!Number.isFinite(data))
+      throw RestHttpErrors.invalidData(data, spec.name);
+    return data;
+  }
+
+  if (typeof data !== 'string' || isEmpty(data))
     throw RestHttpErrors.invalidData(data, spec.name);
 
   const coercedNum = Number(data);
-  if (isNaN(coercedNum)) throw RestHttpErrors.invalidData(data, spec.name);
+  if (!Number.isFinite(coercedNum))
+    throw RestHttpErrors.invalidData(data, spec.name);
 
   debug('data of type number is coerced to %s', coercedNum);
   return coercedNum;
 }
 
 function coerceInteger(
-  data: string | object,
+  data: unknown,
   spec: ParameterObject,
   options?: IntegerCoercionOptions,
 ) {
-  if (typeof data === 'object' || isEmpty(data))
+  if (typeof data === 'number') {
+    if (!Number.isFinite(data))
+      throw RestHttpErrors.invalidData(data, spec.name);
+  } else if (typeof data !== 'string' || isEmpty(data)) {
     throw RestHttpErrors.invalidData(data, spec.name);
+  }
 
-  const coercedInt = Number(data);
-  if (isNaN(coercedInt!)) throw RestHttpErrors.invalidData(data, spec.name);
+  const coercedInt = typeof data === 'number' ? data : Number(data);
+  if (!Number.isFinite(coercedInt))
+    throw RestHttpErrors.invalidData(data, spec.name);
 
   if (options?.isLong) {
     if (!Number.isInteger(coercedInt))
@@ -181,8 +193,12 @@ function coerceInteger(
   return coercedInt;
 }
 
-function coerceBoolean(data: string | object, spec: ParameterObject) {
-  if (typeof data === 'object' || isEmpty(data))
+function coerceBoolean(data: unknown, spec: ParameterObject) {
+  if (typeof data === 'boolean') return data;
+  if (typeof data === 'number' && (data === 0 || data === 1)) {
+    return data === 1;
+  }
+  if (typeof data !== 'string' || isEmpty(data))
     throw RestHttpErrors.invalidData(data, spec.name);
   if (isTrue(data)) return true;
   if (isFalse(data)) return false;
@@ -190,7 +206,7 @@ function coerceBoolean(data: string | object, spec: ParameterObject) {
 }
 
 async function coerceObject(
-  input: string | object,
+  input: unknown,
   spec: ParameterObject,
   options?: ValidationOptions,
 ) {
@@ -207,13 +223,42 @@ async function coerceObject(
   return data;
 }
 
-function coerceArray(data: string | object, spec: ParameterObject) {
-  if (spec.in === 'query') {
-    if (data == null || Array.isArray(data)) return data;
+async function coerceArray(
+  data: unknown,
+  spec: ParameterObject,
+  options?: ValidationOptions,
+) {
+  if (data == null) return data;
+
+  if (
+    typeof data === 'string' &&
+    spec.in === 'query' &&
+    spec.content?.['application/json']
+  ) {
+    return parseJsonIfNeeded(data, spec, options);
+  }
+
+  // Query array parameters are parsed by `qs` either as a single string
+  // (`ids=1,2,3`) or as an array of strings (`ids=1&ids=2&ids=3`). Normalize
+  // both representations to an array so the same value always reaches the
+  // controller with the same runtime type.
+  if (Array.isArray(data)) {
+    return data.flatMap(item => splitCommaSeparatedArrayItem(item));
+  }
+  if (typeof data === 'string') {
+    return splitCommaSeparatedArrayItem(data);
+  }
+  if (typeof data === 'number' || typeof data === 'boolean') {
     return [data];
   }
 
   return data;
+}
+
+function splitCommaSeparatedArrayItem(item: unknown): unknown[] {
+  if (typeof item !== 'string') return [item];
+  if (!item.includes(',')) return [item];
+  return item.split(',').map(value => value.trim());
 }
 
 function validateParam(
@@ -221,8 +266,10 @@ function validateParam(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: any,
   options: ValidationOptions = DEFAULT_AJV_VALIDATION_OPTIONS,
+  schema: SchemaObject | ReferenceObject | undefined = extractSchemaFromSpec(
+    spec,
+  ),
 ) {
-  const schema = extractSchemaFromSpec(spec);
   if (schema) {
     // Apply coercion based on properties defined by spec.schema
     return validateValueAgainstSchema(
@@ -252,14 +299,44 @@ function extractSchemaFromSpec(
     schema = spec.content?.['application/json']?.schema;
   }
 
+  // Support parameters described using the OpenAPI 2 style, where simple
+  // schema keywords are placed directly on the parameter object.
+  if (!schema) {
+    const legacy = spec as ParameterObject & Record<string, unknown>;
+    if (typeof legacy.type === 'string') {
+      const legacySchema: Record<string, unknown> = {};
+      for (const key of [
+        'type',
+        'format',
+        'items',
+        'default',
+        'maximum',
+        'exclusiveMaximum',
+        'minimum',
+        'exclusiveMinimum',
+        'maxLength',
+        'minLength',
+        'pattern',
+        'maxItems',
+        'minItems',
+        'uniqueItems',
+        'enum',
+        'multipleOf',
+      ]) {
+        if (key in legacy) legacySchema[key] = legacy[key];
+      }
+      schema = legacySchema as SchemaObject;
+    }
+  }
+
   return schema;
 }
 
 function parseJsonIfNeeded(
-  data: string | object,
+  data: unknown,
   spec: ParameterObject,
   options?: ValidationOptions,
-): string | object | undefined {
+): unknown {
   if (typeof data !== 'string') return data;
 
   if (spec.in !== 'query' || (spec.in === 'query' && !spec.content)) {

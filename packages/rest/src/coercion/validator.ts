@@ -35,10 +35,7 @@ export class Validator {
    * @param value - A parameter's raw value from http request.
    * @param opts - options
    */
-  validateParamBeforeCoercion(
-    value: string | object | undefined,
-    opts?: ValidationOptions,
-  ) {
+  validateParamBeforeCoercion(value: unknown, opts?: ValidationOptions) {
     if (this.isAbsent(value) && this.isRequired(opts)) {
       const name = this.ctx.parameterSpec.name;
       throw RestHttpErrors.missingRequired(name);

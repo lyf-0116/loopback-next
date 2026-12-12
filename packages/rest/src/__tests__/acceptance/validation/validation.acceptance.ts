@@ -166,11 +166,11 @@ describe('Validation at REST level', () => {
     });
 
     it('rejects requests with empty string body', async () => {
-      await client.post('/products').type('json').send('""').expect(422);
+      await client.post('/products').type('json').send('""').expect(400);
     });
 
     it('rejects requests with string body', async () => {
-      await client.post('/products').type('json').send('"pencils"').expect(422);
+      await client.post('/products').type('json').send('"pencils"').expect(400);
     });
 
     it('rejects requests with null body', async () => {
@@ -640,7 +640,7 @@ describe('Validation at REST level', () => {
       after(() => app.stop());
 
       it('rejects requests with empty string body', async () => {
-        await client.post('/products').type('json').send('""').expect(422);
+        await client.post('/products').type('json').send('""').expect(400);
       });
 
       it('rejects requests with string body', async () => {
@@ -648,7 +648,7 @@ describe('Validation at REST level', () => {
           .post('/products')
           .type('json')
           .send('"pencil"')
-          .expect(422);
+          .expect(400);
       });
 
       it('rejects requests with null body', async () => {

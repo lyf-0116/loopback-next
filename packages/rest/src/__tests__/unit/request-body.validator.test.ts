@@ -10,6 +10,7 @@ import {
 } from '@loopback/openapi-v3';
 import {expect} from '@loopback/testlab';
 import {RestHttpErrors, validateRequestBody} from '../../';
+import {AjvFactoryProvider} from '../../validation/ajv-factory.provider';
 import {aBodySpec} from '../helpers';
 
 const INVALID_MSG = RestHttpErrors.INVALID_REQUEST_BODY_MESSAGE;
@@ -135,6 +136,100 @@ describe('validateRequestBody', () => {
       },
       TODO_SCHEMA,
     );
+  });
+
+  it('reports a wrong field type as Bad Request with the field path', async () => {
+    const schema: SchemaObject = {
+      type: 'object',
+      properties: {
+        title: {type: 'string'},
+        count: {type: 'number'},
+      },
+      required: ['title'],
+    };
+
+    try {
+      await validateRequestBody(
+        {value: {title: 'order', count: 'not-a-number'}, schema},
+        aBodySpec(schema),
+      );
+      throw new Error('expected validation to fail');
+    } catch (err) {
+      expect(err.statusCode).to.equal(400);
+      expect(err.code).to.equal('VALIDATION_FAILED');
+      expect(err.details).to.eql([
+        {
+          path: '/count',
+          code: 'type',
+          message: 'must be number',
+          info: {type: 'number'},
+        },
+      ]);
+    }
+  });
+
+  it('does not materialize missing optional object layers', async () => {
+    const schema: SchemaObject = {
+      type: 'object',
+      properties: {
+        title: {type: 'string'},
+        details: {
+          type: 'object',
+          properties: {
+            total: {type: 'number'},
+          },
+          default: {},
+        },
+      },
+      required: ['title'],
+    };
+    const value = {title: 'order'};
+
+    await validateRequestBody(
+      {value, schema},
+      aBodySpec(schema),
+      {},
+      {useDefaults: true},
+    );
+
+    expect(value).to.eql({title: 'order'});
+  });
+
+  it('reuses the compiled validator for nested and concurrent requests', async () => {
+    let schema: SchemaObject = {type: 'number'};
+    for (let depth = 0; depth < 10; depth++) {
+      schema = {
+        type: 'object',
+        properties: {next: schema},
+        required: ['next'],
+      };
+    }
+
+    let value: unknown = 1;
+    for (let depth = 0; depth < 10; depth++) {
+      value = {next: value};
+    }
+
+    const baseFactory = new AjvFactoryProvider().value();
+    let factoryCalls = 0;
+    const ajvFactory = (options: Parameters<typeof baseFactory>[0]) => {
+      factoryCalls++;
+      return baseFactory(options);
+    };
+    const compiledSchemaCache = new WeakMap();
+
+    await Promise.all(
+      Array.from({length: 20}, () =>
+        validateRequestBody(
+          {value, schema},
+          aBodySpec(schema),
+          {},
+          {compiledSchemaCache, ajvFactory},
+        ),
+      ),
+    );
+
+    expect(factoryCalls).to.equal(1);
   });
 
   it('reports all validation errors', async () => {

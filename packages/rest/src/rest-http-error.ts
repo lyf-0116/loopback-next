@@ -55,8 +55,13 @@ export namespace RestHttpErrors {
   export function invalidRequestBody(
     details: ValidationErrorDetails[],
   ): HttpErrors.HttpError & {details: ValidationErrorDetails[]} {
+    // A value of a wrong type is a malformed request (400). Other schema
+    // violations, such as missing required properties, keep using 422.
+    const hasTypeError = details.some(error => error.code === 'type');
     return Object.assign(
-      new HttpErrors.UnprocessableEntity(INVALID_REQUEST_BODY_MESSAGE),
+      hasTypeError
+        ? new HttpErrors.BadRequest(INVALID_REQUEST_BODY_MESSAGE)
+        : new HttpErrors.UnprocessableEntity(INVALID_REQUEST_BODY_MESSAGE),
       {
         code: 'VALIDATION_FAILED',
         details,

@@ -52,6 +52,95 @@ describe('operationArgsParser', () => {
     expect(args).to.eql([1]);
   });
 
+  it('coerces numeric query parameters consistently', async () => {
+    const spec = givenOperationWithParameters([
+      {
+        name: 'num',
+        in: 'query',
+        schema: {type: 'number'},
+      },
+    ]);
+    const route = givenResolvedRoute(spec);
+
+    const notation = await parseOperationArgs(
+      givenRequest({url: '/?num=1e3'}),
+      route,
+      requestBodyParser,
+    );
+    const decimal = await parseOperationArgs(
+      givenRequest({url: '/?num=1000'}),
+      route,
+      requestBodyParser,
+    );
+
+    expect(notation).to.eql([1000]);
+    expect(decimal).to.eql([1000]);
+  });
+
+  it('splits comma-separated array query parameters', async () => {
+    const req = givenRequest({url: '/?ids=1e3,2,3'});
+    const spec = givenOperationWithParameters([
+      {
+        name: 'ids',
+        in: 'query',
+        schema: {type: 'array', items: {type: 'number'}},
+      },
+    ]);
+    const route = givenResolvedRoute(spec);
+
+    const args = await parseOperationArgs(req, route, requestBodyParser);
+
+    expect(args).to.eql([[1000, 2, 3]]);
+  });
+
+  it('splits repeated-key array query parameters', async () => {
+    const req = givenRequest({url: '/?ids=1e3&ids=2&ids=3'});
+    const spec = givenOperationWithParameters([
+      {
+        name: 'ids',
+        in: 'query',
+        schema: {type: 'array', items: {type: 'number'}},
+      },
+    ]);
+    const route = givenResolvedRoute(spec);
+
+    const args = await parseOperationArgs(req, route, requestBodyParser);
+
+    expect(args).to.eql([[1000, 2, 3]]);
+  });
+
+  it('splits mixed comma-separated and repeated-key array query parameters', async () => {
+    const req = givenRequest({url: '/?ids=1e3,2&ids=3'});
+    const spec = givenOperationWithParameters([
+      {
+        name: 'ids',
+        in: 'query',
+        schema: {type: 'array', items: {type: 'number'}},
+      },
+    ]);
+    const route = givenResolvedRoute(spec);
+
+    const args = await parseOperationArgs(req, route, requestBodyParser);
+
+    expect(args).to.eql([[1000, 2, 3]]);
+  });
+
+  it('coerces OpenAPI 2 style query parameters', async () => {
+    const req = givenRequest({url: '/?num=1e3'});
+    const spec = givenOperationWithParameters([
+      {
+        name: 'num',
+        in: 'query',
+        type: 'number',
+      } as ParameterObject,
+    ]);
+    const route = givenResolvedRoute(spec);
+
+    const args = await parseOperationArgs(req, route, requestBodyParser);
+
+    expect(args).to.eql([1000]);
+  });
+
   it('parses body parameter', async () => {
     const req = givenRequest({
       url: '/',
